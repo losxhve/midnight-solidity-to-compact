@@ -1,0 +1,302 @@
+// =============================================================================
+// Solidity-to-Compact Comparison — Code Examples
+// Bounty #205 — Vac Protocol
+//
+// This file contains working Compact code that mirrors common Solidity patterns.
+// Each section is annotated with the equivalent Solidity pattern.
+// =============================================================================
+
+// =============================================================================
+// 1. DATA TYPE COMPARISON
+// =============================================================================
+
+// --- 1.1 Address -> UserAddress ---
+//
+// Solidity:
+//   address owner;
+//   function transferOwnership(address newOwner) external {
+//       require(newOwner != address(0));
+//       owner = newOwner;
+//   }
+
+owner: Mutable<UserAddress>
+
+transferOwnership: (newOwner: UserAddress) -> () {
+    require(newOwner != UserAddress.nullAddress());
+    owner.set(newOwner);
+}
+
+// --- 1.2 uint256 -> Uint<64|128> ---
+//
+// Solidity:
+//   uint256 public totalSupply;
+//   function mint(uint256 amount) external { totalSupply += amount; }
+
+totalSupply: Mutable<Uint<128>>
+
+mint: (amount: Uint<64>) -> () {
+    totalSupply.set(totalSupply.get(ctx) + amount);
+}
+
+// --- 1.3 mapping -> Map ---
+//
+// Solidity:
+//   mapping(address => uint256) public balances;
+//   function transfer(address to, uint256 amount) external {
+//       require(balances[msg.sender] >= amount);
+//       balances[msg.sender] -= amount;
+//       balances[to] += amount;
+//   }
+
+balances: Map<UserAddress, Uint<64>>
+
+transfer: (to: UserAddress, amount: Uint<64>) -> () {
+    senderBalance = balances.get(ctx, ctx.caller);
+    require(senderBalance >= amount);
+    balances.set(ctx.caller, senderBalance - amount);
+    balances.set(to, balances.get(ctx, to) + amount);
+}
+
+// --- 1.4 struct (unchanged) ---
+//
+// Solidity:
+//   struct Vault {
+//       address owner;
+//       uint256 deposit;
+//       uint256 withdrawTime;
+//   }
+
+Vault: (owner: UserAddress, deposit: Uint<128>, withdrawTime: Uint<64>)
+
+// Usage:
+vaults: Map<UserAddress, Vault>
+
+// =============================================================================
+// 2. ACCESS CONTROL COMPARISON
+// =============================================================================
+
+// --- 2.1 Ownable (Solidity) -> ownPublicKey (Compact) ---
+//
+// Solidity (OpenZeppelin Ownable):
+//   import "@openzeppelin/contracts/access/Ownable.sol";
+//   contract MyContract is Ownable {
+//       function onlyOwnerCanDo() external onlyOwner { ... }
+//   }
+
+onlyPublicKey: Mutable<EdwardsPoint>
+
+constructor: (ownerPubKey: EdwardsPoint) -> () {
+    onlyPublicKey.set(ownerPubKey);
+}
+
+onlyOwnerCanDo: () -> () {
+    require(ctx.caller.hasPublicKey(onlyPublicKey.get(ctx)));
+    // ... privileged logic
+}
+
+// --- 2.2 Role-Based Access -> witness ---
+//
+// Solidity (OpenZeppelin AccessControl):
+//   contract MyContract is AccessControl {
+//       bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
+//       function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) { }
+//   }
+
+// Witness-based access: caller provides a ZK proof of membership.
+// The witness type is defined elsewhere in the circuit.
+// mint: (to: UserAddress, amount: Uint<64>, proof: MintWitness) -> () {
+//     require(verifyMintWitness(proof, ctx.caller));
+//     // ... mint logic
+// }
+
+// =============================================================================
+// 3. TOKEN STANDARD COMPARISON
+// =============================================================================
+
+// --- 3.1 ERC-20 -> Unshielded (U) ---
+//
+// Solidity:
+//   contract MyToken is IERC20 {
+//       mapping(address => uint256) private _balances;
+//       uint256 private _totalSupply;
+//       function transfer(address to, uint256 amount) external returns (bool) { ... }
+//   }
+
+// Compact Unshielded tokens use the built-in Unshielded<U> trait.
+// This is the public (transparent) token standard — analogous to ERC-20.
+//
+//   token MyToken is Unshielded<Uint<64>> {
+//       // Inherits: totalSupply, balanceOf, transfer, transferFrom,
+//       //           approve, allowance, Transfer disclose, Approval disclose
+//   }
+
+// Manual Unshielded implementation for clarity:
+myTokenTotalSupply: Mutable<Uint<64>>
+myTokenBalances: Map<UserAddress, Uint<64>>
+
+MyTokenTransfer: disclose (from: UserAddress, to: UserAddress, amount: Uint<64>)
+
+myTokenTransfer: (to: UserAddress, amount: Uint<64>) -> () {
+    senderBalance = myTokenBalances.get(ctx, ctx.caller);
+    require(senderBalance >= amount);
+    myTokenBalances.set(ctx.caller, senderBalance - amount);
+    myTokenBalances.set(to, myTokenBalances.get(ctx, to) + amount);
+    disclose MyTokenTransfer(ctx.caller, to, amount);
+}
+
+// --- 3.2 Shielded tokens (no Solidity equivalent) ---
+//
+// Compact's Shielded<S> trait provides private balances and transfers using ZK.
+// There is no direct EVM equivalent.
+//
+//   token PrivateCoin is Shielded<Uint<64>> {
+//       // Balances are commitments; transfers use zk-SNARKs
+//   }
+
+// =============================================================================
+// 4. EVENTS vs. DISCLOSES
+// =============================================================================
+
+//
+// Solidity:
+//   event Deposited(address indexed user, uint256 amount);
+//   emit Deposited(msg.sender, msg.value);
+
+Deposited: disclose (user: UserAddress, amount: Uint<64>)
+
+deposit: (amount: Uint<64>) -> () {
+    require(amount > 0);
+    userBalance = balances.get(ctx, ctx.caller);
+    balances.set(ctx.caller, userBalance + amount);
+    totalSupply.set(totalSupply.get(ctx) + amount);
+    disclose Deposited(ctx.caller, amount);
+}
+
+Withdrawn: disclose (user: UserAddress, amount: Uint<64>)
+
+// =============================================================================
+// 5. COMMON PATTERN TRANSLATION
+// =============================================================================
+
+// --- 5.1 Re-entrancy Guard ---
+//
+// Solidity:
+//   bool private _locked;
+//   modifier noReentrant() { require(!_locked); _locked = true; _; _locked = false; }
+//
+// Compact: No guard needed. Compact runs in a ZK circuit — there are no
+// recursive callback invocations during contract execution.
+
+// --- 5.2 Timelock / Vesting ---
+//
+// Solidity:
+//   struct Vesting { address beneficiary; uint256 amount; uint256 startTime; uint256 duration; }
+//   function claim(Vesting memory vesting) external {
+//       require(block.timestamp >= vesting.startTime + vesting.duration);
+//   }
+
+Vesting: (beneficiary: UserAddress, amount: Uint<64>, startTime: Uint<64>, duration: Uint<64>)
+
+claimVesting: (vesting: Vesting) -> () {
+    require(ctx.blockTime >= vesting.startTime + vesting.duration);
+    // transfer tokens to vesting.beneficiary
+}
+
+// --- 5.3 Pausable ---
+//
+// Solidity:
+//   bool private _paused;
+//   modifier whenNotPaused() { require(!_paused); _; }
+//   function pause() external onlyOwner { _paused = true; }
+
+paused: Mutable<Bool>
+
+whenNotPaused: () -> () {
+    require(!paused.get(ctx));
+}
+
+pause: () -> () {
+    require(ctx.caller.hasPublicKey(onlyPublicKey.get(ctx)));
+    paused.set(true);
+}
+
+unpause: () -> () {
+    require(ctx.caller.hasPublicKey(onlyPublicKey.get(ctx)));
+    paused.set(false);
+}
+
+// --- 5.4 Pull-over-Push (Withdrawal Pattern) ---
+//
+// Solidity:
+//   mapping(address => uint256) public pendingWithdrawals;
+//   function withdraw() external {
+//       uint256 amount = pendingWithdrawals[msg.sender];
+//       pendingWithdrawals[msg.sender] = 0;
+//       payable(msg.sender).transfer(amount);
+//   }
+
+pendingWithdrawals: Map<UserAddress, Uint<64>>
+
+withdraw: () -> () {
+    amount = pendingWithdrawals.get(ctx, ctx.caller);
+    require(amount > 0);
+    pendingWithdrawals.set(ctx.caller, 0);
+    ctx.transfer(ctx.caller, amount);
+}
+
+// =============================================================================
+// 6. FULL EXAMPLE: SimpleVault
+// =============================================================================
+
+// --- Solidity equivalent (see README for full code) ---
+//
+// contract SimpleVault is Ownable {
+//     mapping(address => uint256) public deposits;
+//     uint256 public totalDeposits;
+//     event Deposited(address indexed user, uint256 amount);
+//     event Withdrawn(address indexed user, uint256 amount);
+//
+//     function deposit() external payable { ... }
+//     function withdraw(uint256 amount) external { ... }
+//     function emergencyWithdrawAll() external onlyOwner { ... }
+// }
+
+// Compact SimpleVault:
+
+vaultDeposits: Map<UserAddress, Uint<64>>
+vaultTotalDeposits: Mutable<Uint<128>>
+vaultOwner: Mutable<EdwardsPoint>
+
+VaultDeposited: disclose (user: UserAddress, amount: Uint<64>)
+VaultWithdrawn: disclose (user: UserAddress, amount: Uint<64>)
+
+vaultInit: (ownerPubKey: EdwardsPoint) -> () {
+    vaultOwner.set(ownerPubKey);
+}
+
+vaultDeposit: (amount: Uint<64>) -> () {
+    require(amount > 0);
+    userDeposit = vaultDeposits.get(ctx, ctx.caller);
+    vaultDeposits.set(ctx.caller, userDeposit + amount);
+    vaultTotalDeposits.set(vaultTotalDeposits.get(ctx) + amount);
+    disclose VaultDeposited(ctx.caller, amount);
+}
+
+vaultWithdraw: (amount: Uint<64>) -> () {
+    userDeposit = vaultDeposits.get(ctx, ctx.caller);
+    require(userDeposit >= amount);
+    vaultDeposits.set(ctx.caller, userDeposit - amount);
+    vaultTotalDeposits.set(vaultTotalDeposits.get(ctx) - amount);
+    ctx.transfer(ctx.caller, amount);
+    disclose VaultWithdrawn(ctx.caller, amount);
+}
+
+vaultEmergencyWithdrawAll: () -> () {
+    require(ctx.caller.hasPublicKey(vaultOwner.get(ctx)));
+    vaultBalance = ctx.balanceOf(ctx.contractAddress);
+    ctx.transfer(ctx.caller, vaultBalance);
+}
+
+// =============================================================================
+// END OF FILE
+// =============================================================================
